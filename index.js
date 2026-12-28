@@ -1,9 +1,15 @@
 import express from 'express'
+import { createServer } from "node:http";
 import cors from 'cors'
 import cookieParser from "cookie-parser";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
 import faceanalysisRoutes from './faceanalysis.route.js'
+import scansRoutes from './src/routes/scans.js'
+import usersRoutes from './src/routes/users.js'
+import { createPreorderApp } from './Preorder/routes.js'
+import { registerConversationSocket } from './src/ws/conversationSocket.js'
+import { registerNormalConversationSocket } from './src/ws/normalConversationSocket.js'
 import "dotenv/config";
 
 
@@ -15,7 +21,6 @@ const corsOptions = {
     'https://www.demo.noyela.com',
     'https://demo.noyela.com',
     'https://www.noyela.com',
-    'https://autotrends.ai',
     'http://localhost:5173',
     'http://localhost:5174',
     'http://localhost:3000',
@@ -24,7 +29,7 @@ const corsOptions = {
   ],
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-Preorder-Key'],
 };
 
 app.use(cors(corsOptions));
@@ -40,9 +45,14 @@ app.use(express.urlencoded({ extended: true, limit: "1mb" }));
 
 
 app.use("/api", faceanalysisRoutes);
+app.use("/api/scans", scansRoutes);
+app.use("/api/users", usersRoutes);
+app.use("/api/preorders", createPreorderApp());
 const PORT = 8002
 
-
-app.listen(PORT,()=>{
+const server = createServer(app);
+registerConversationSocket(server);
+registerNormalConversationSocket(server);
+server.listen(PORT,()=>{
     console.log(`Server Started at port ${PORT}`);
 })

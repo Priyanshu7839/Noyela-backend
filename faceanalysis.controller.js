@@ -15,44 +15,24 @@ export const analyzeFace = async (req, res) => {
     if (!req.files || req.files.length === 0) {
       return res.status(400).json({
         success: false,
-        message: "Please upload the three required facial images.",
+        message: "Please upload the required front-facing facial image.",
       });
     }
 
-    if (req.files.length !== 3) {
+    if (req.files.length !== 1) {
       return res.status(400).json({
         success: false,
-        message: "Exactly three facial images are required.",
+        message: "Exactly one front-facing facial image is required.",
         received: req.files.length,
       });
     }
 
-    // 2. Prepare all three images for OpenAI
-    const imageInputs = req.files.map((file, index) => {
-      if (!file.mimetype.startsWith("image/")) {
-        throw new Error(`File ${index + 1} is not a valid image.`);
-      }
-
-      const base64Image = file.buffer.toString("base64");
-
-      const labels = [
-        "Image 1: Front-facing view",
-        "Image 2: Left-angled view",
-        "Image 3: Right-angled view",
-      ];
-
-      return [
-        {
-          type: "input_text",
-          text: labels[index],
-        },
-        {
-          type: "input_image",
-          image_url: `data:${file.mimetype};base64,${base64Image}`,
-          detail: "high",
-        },
-      ];
-    });
+    // 2. Prepare the single front-facing image for OpenAI
+    const file = req.files[0];
+    if (!file.mimetype.startsWith("image/")) {
+      throw new Error("The uploaded front-facing file is not a valid image.");
+    }
+    const base64Image = file.buffer.toString("base64");
 
     // 3. Combine the master prompt and all images
     const content = [
@@ -60,10 +40,15 @@ export const analyzeFace = async (req, res) => {
         type: "input_text",
         text: MasterPrompt,
       },
-      ...imageInputs.flat(),
+      { type: "input_text", text: "Image 1: Front-facing view" },
+      {
+        type: "input_image",
+        image_url: `data:${file.mimetype};base64,${base64Image}`,
+        detail: "high",
+      },
     ];
 
-    // 4. Send all three images to OpenAI
+    // 4. Send the single front-facing image to OpenAI
     const response = await openai.responses.create({
       model: "gpt-5.6",
       input: [
