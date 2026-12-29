@@ -18,8 +18,12 @@ function extensionForMimeType(mimeType) {
   throw new Error(`Unsupported scan image type: ${mimeType}`);
 }
 
-export async function uploadScanImage(scanId, mimeType, data) {
-  const key = `scans/${scanId}/front.${extensionForMimeType(mimeType)}`;
+// Photos the user took with the phone. Their key tells them apart from mirror scans, which can show someone else.
+export const PHONE_PHOTOS = "profiles/";
+
+export async function uploadScanImage(scanId, mimeType, data, phoneUserId = null) {
+  const folder = phoneUserId ? `${PHONE_PHOTOS}${phoneUserId}` : "scans";
+  const key = `${folder}/${scanId}/front.${extensionForMimeType(mimeType)}`;
   await files.upload(key, data, { contentType: mimeType });
   return key;
 }

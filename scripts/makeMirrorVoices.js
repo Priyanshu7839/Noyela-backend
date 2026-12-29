@@ -20,6 +20,14 @@ const LINES = {
   bright: "It's too bright. Please turn away from the light a little.",
   still: "Please hold still for a moment.",
   offline: "Sorry, I can't connect right now. Please try again in a moment.",
+  setup_start: "Place the QR in your app in front of the mirror.",
+  pair_first: "Please pair me with your app before using me.",
+  move_back: "Please move your phone back a little.",
+  pairing: "Pairing.",
+  connected: "Connected.",
+  wifi_failed: "I couldn't join that Wi-Fi. Please check the password.",
+  code_expired: "That code has expired. Please show me a new one.",
+  offline_setup: "I am offline. No Wi-Fi.",
 };
 const RATE = 24000;
 const ATTEMPTS = 4;

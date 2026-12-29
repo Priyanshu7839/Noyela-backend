@@ -4,7 +4,10 @@ import multer from "multer";
 
 import { getPool } from "../db/pool.js";
 import { deleteScanImage, downloadScanImage, uploadScanImage } from "../services/objectStorage.js";
+import { insecureUserIdAllowed, requireUser } from "../services/requireUser.js";
 import { logger } from "../utils/logger.js";
+import { discardScan } from "../services/normalScanHandoff.js";
+import { bearerToken, isInternalCall, photoSigned, RequestError, sendError } from "../utils/secrets.js";
 
 const router = express.Router();
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -15,6 +18,10 @@ const upload = multer({
 });
 
 router.post("/", (req, res, next) => {
+  // Refuse strangers before reading their upload. Who the user is gets checked below.
+  if (!isInternalCall(req) && !bearerToken(req) && !insecureUserIdAllowed()) {
+    return res.status(401).json({ success: false, code: "login_required", message: "Please log in." });
+  }
   upload.array("images", 1)(req, res, (error) => {
     if (!error) return next();
     if (error instanceof multer.MulterError) {
@@ -40,11 +47,16 @@ router.post("/", (req, res, next) => {
     return res.status(400).json({ success: false, message: "All uploads must be JPEG or PNG images." });
   }
 
-  const { userId } = req.body ?? {};
+  let { userId } = req.body ?? {};
+  if (!isInternalCall(req)) {
+    try { userId = (await requireUser(req, userId)).id; } catch (error) { return sendError(res, error, logger, "Login check"); }
+  }
   if (!UUID_PATTERN.test(userId ?? "")) {
     return res.status(400).json({ success: false, message: "A valid userId is required." });
   }
 
+  // A photo from the phone app is only stored; no conversation about it follows.
+  const fromPhone = req.body?.source === "phone";
   const scanId = randomUUID();
   let client;
   let objectKey;
@@ -53,12 +65,12 @@ router.post("/", (req, res, next) => {
     if (userResult.rowCount === 0) {
       return res.status(404).json({ success: false, message: "User not found." });
     }
-    objectKey = await uploadScanImage(scanId, files[0].mimetype, files[0].buffer);
+    objectKey = await uploadScanImage(scanId, files[0].mimetype, files[0].buffer, fromPhone ? userId : null);
     client = await getPool().connect();
     await client.query("BEGIN");
     await client.query(
-      "INSERT INTO scans (id, user_id, status) VALUES ($1, $2, 'talking')",
-      [scanId, userId],
+      "INSERT INTO scans (id, user_id, status) VALUES ($1, $2, $3)",
+      [scanId, userId, fromPhone ? "ready" : "talking"],
     );
     await client.query(
       `INSERT INTO scan_images (scan_id, view, mime_type, object_key)
@@ -67,6 +79,7 @@ router.post("/", (req, res, next) => {
     );
     await client.query("COMMIT");
 
+    if (fromPhone) return res.status(201).json({ scanId });
     return res.status(201).json({
       scanId,
       wsPath: `/api/scans/${scanId}/conversation?userId=${encodeURIComponent(userId)}`,
@@ -89,9 +102,10 @@ router.post("/", (req, res, next) => {
 
 router.get("/:scanId/photo", async (req, res) => {
   const { scanId } = req.params;
-  const { userId } = req.query;
-  if (!UUID_PATTERN.test(scanId) || !UUID_PATTERN.test(typeof userId === "string" ? userId : "")) {
-    return res.status(400).json({ success: false, message: "A valid scanId and userId are required." });
+  if (!UUID_PATTERN.test(scanId)) return res.status(400).json({ success: false, message: "Invalid scanId." });
+  let { userId } = req.query;
+  if (!photoSigned(scanId, req.query)) {
+    try { userId = (await requireUser(req, userId)).id; } catch (error) { return sendError(res, error, logger, "Login check"); }
   }
   try {
     const { rows } = await getPool().query(
@@ -109,15 +123,24 @@ router.get("/:scanId/photo", async (req, res) => {
   }
 });
 
+router.delete("/:scanId", async (req, res) => {
+  const { scanId } = req.params;
+  try {
+    const { id } = await requireUser(req);
+    const { rowCount } = UUID_PATTERN.test(scanId) ? await getPool().query("SELECT 1 FROM scans WHERE id = $1 AND user_id = $2", [scanId, id]) : { rowCount: 0 };
+    if (rowCount === 0) throw new RequestError(404, "photo_not_found", "Photo not found.");
+    await discardScan(scanId);
+    return res.status(204).end();
+  } catch (error) { return sendError(res, error, logger, "Photo removal"); }
+});
+
 router.get("/:scanId", async (req, res) => {
   const { scanId } = req.params;
-  const { userId } = req.query;
   if (!UUID_PATTERN.test(scanId)) {
     return res.status(400).json({ success: false, message: "Invalid scanId." });
   }
-  if (!UUID_PATTERN.test(typeof userId === "string" ? userId : "")) {
-    return res.status(400).json({ success: false, message: "A valid userId is required." });
-  }
+  let userId;
+  try { userId = (await requireUser(req, req.query.userId)).id; } catch (error) { return sendError(res, error, logger, "Login check"); }
 
   try {
     const result = await getPool().query(

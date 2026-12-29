@@ -36,7 +36,7 @@ SELECT day, conversations FROM conversation_days WHERE user_id = '<userId>' ORDE
 
 ## History for the app
 
-`GET /api/users/{userId}/history` returns up to 200 conversations, newest first, with messages, products and `photos`. One entry is one conversation, from "Hey Noyela" until it closes. Each photo has its own report results and a `url` (`GET /api/scans/{scanId}/photo?userId={userId}`). Conversations from before the `conversations` table are rebuilt from their scan transcripts. The user ID is the only protection, so these routes must not be public until accounts exist.
+`GET /api/users/{userId}/history` returns up to 200 conversations, newest first, with messages, products and `photos`. One entry is one conversation, from "Hey Noyela" until it closes. Each photo has its own report results and a `url` (`GET /api/scans/{scanId}/photo?userId={userId}`). Conversations from before the `conversations` table are rebuilt from their scan transcripts. The caller must be logged in as that user (see `protocol.md`).
 
 ## Products in use, suggestions and approval
 

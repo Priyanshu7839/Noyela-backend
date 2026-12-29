@@ -4,12 +4,16 @@ import express from "express";
 import { getPool } from "../db/pool.js";
 import { readUserHistory } from "../services/userHistory.js";
 import { decideSuggestion, startProduct } from "../services/userProducts.js";
+import { insecureUserIdAllowed, requireUser } from "../services/requireUser.js";
 import { logger } from "../utils/logger.js";
+import { sendError } from "../utils/secrets.js";
 
 const router = express.Router();
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
+// Accounts are made with /api/auth/signup. This older way has no login and is for local testing.
 router.post("/", async (_req, res) => {
+  if (!insecureUserIdAllowed()) return res.status(403).json({ success: false, code: "signup_required", message: "Create an account with /api/auth/signup." });
   const userId = randomUUID();
   try {
     await getPool().query("INSERT INTO users (id) VALUES ($1)", [userId]);
@@ -20,7 +24,12 @@ router.post("/", async (_req, res) => {
   }
 });
 
-// The userId is the only thing protecting this until accounts exist. Do not expose it publicly before then.
+// Everything below belongs to one user, who must be the one calling.
+router.use("/:userId", async (req, res, next) => {
+  if (!UUID_PATTERN.test(req.params.userId)) return res.status(400).json({ success: false, message: "Invalid userId." });
+  try { await requireUser(req, req.params.userId); return next(); } catch (error) { return sendError(res, error, logger, "Login check"); }
+});
+
 router.get("/:userId/history", async (req, res) => {
   const { userId } = req.params;
   if (!UUID_PATTERN.test(userId)) return res.status(400).json({ success: false, message: "Invalid userId." });

@@ -16,6 +16,8 @@ import { describeMemory, readProductMemory } from "../services/userProducts.js";
 import { createRoutineTool } from "../services/routineBuilder.js";
 import { logFallback } from "../utils/fallbacks.js";
 import { logger } from "../utils/logger.js";
+import { trackMirror } from "../services/mirrors.js";
+import { authorizeUpgrade } from "./socketUser.js";
 
 const MAX_AUDIO_BYTES = 15 * 1024 * 1024;
 const activeScans = new Set();
@@ -26,8 +28,7 @@ function send(client, payload) {
 }
 
 function rejectUpgrade(socket, status, message) {
-  socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n${message}`);
-  socket.destroy();
+  socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n${message}`); // end, so the reason still arrives
 }
 
 async function readScan(scanId, userId) {
@@ -287,23 +288,22 @@ async function onClientMessage(raw, { scanId, client, realtimeSocket, manager, i
 export function registerConversationSocket(server) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 21 * 1024 * 1024 });
 
-  server.on("upgrade", (request, socket, head) => {
+  server.on("upgrade", async (request, socket, head) => {
     const url = new URL(request.url, "http://localhost");
     const pathname = url.pathname;
     if (!pathname.startsWith("/api/scans/")) return;
     const match = pathname.match(scanPath);
     if (!match) return rejectUpgrade(socket, "404 Not Found", "Unknown conversation socket path.");
-    const userId = url.searchParams.get("userId");
-    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(userId ?? "")) {
-      return rejectUpgrade(socket, "400 Bad Request", "A valid userId query parameter is required.");
-    }
+    const found = await authorizeUpgrade(request, socket, url.searchParams.get("userId"), rejectUpgrade);
+    if (!found) return;
     const scanId = match[1];
     wss.handleUpgrade(request, socket, head, (client) => {
-      wss.emit("connection", client, request, { scanId, userId });
+      if (found.mirrorId) trackMirror(found.mirrorId, client);
+      if (client.readyState === WebSocket.OPEN) wss.emit("connection", client, request, { scanId, userId: found.userId, name: found.name });
     });
   });
 
-  wss.on("connection", async (client, _request, { scanId, userId }) => {
+  wss.on("connection", async (client, _request, { scanId, userId, name }) => {
     if (activeScans.has(scanId)) {
       send(client, { type: "error", message: "A conversation is already active for this scan." });
       return client.close(1008, "scan already active");
@@ -341,7 +341,7 @@ export function registerConversationSocket(server) {
       const record = new ConversationRecord(userId, scanId);
       const session = openRealtimeSession({
         images: scan.images,
-        instructions: readProductMemory(userId).then((memory) => {
+        instructions: readProductMemory(userId, name).then((memory) => {
           record.memory = memory;
           return NormalConversationPrompt + describeMemory(memory);
         }),

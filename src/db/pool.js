@@ -9,7 +9,7 @@ let pool;
 const CHECK_EVERY_MS = 60_000;
 const CHECK_TIMEOUT_MS = 5_000;
 const QUERY_TIMEOUT_MS = 20_000;
-const READY_CONNECTIONS = 3; // what the start of a conversation uses at once
+const READY_CONNECTIONS = 6; // what the start of a conversation uses at once, with the key check and the photo
 
 // After a network change, connections can look open but never answer. Asking each one
 // something finds those: a query that times out makes the pool drop its connection.

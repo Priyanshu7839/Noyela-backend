@@ -18,8 +18,9 @@ import { describeMemory, openingNote, productWords, readProductMemory } from "..
 import { createRoutineTool } from "../services/routineBuilder.js";
 import { logFallback } from "../utils/fallbacks.js";
 import { logger } from "../utils/logger.js";
+import { trackMirror } from "../services/mirrors.js";
+import { authorizeUpgrade } from "./socketUser.js";
 
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const IDLE_ANSWER_MS = 25_000; // how long she waits after asking "are you still there?"
 const MAX_AUDIO_BYTES = 15 * 1024 * 1024;
 const MAX_SCAN_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -54,8 +55,7 @@ function send(socket, payload, callback) {
 }
 
 function rejectUpgrade(socket, status, message) {
-  socket.write(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n${message}`);
-  socket.destroy();
+  socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\n\r\n${message}`); // end, so the reason still arrives
 }
 
 function close(socket, code, reason) {
@@ -748,17 +748,19 @@ export function registerNormalConversationSocket(server) {
   const wss = new WebSocketServer({ noServer: true, maxPayload: 21 * 1024 * 1024 });
   // At startup, load the products. This also opens the slow first database connection before anyone waits for it.
   void loadProducts();
-  server.on("upgrade", (request, socket, head) => {
+  server.on("upgrade", async (request, socket, head) => {
     const url = new URL(request.url, "http://localhost");
     if (url.pathname !== "/api/conversations/normal") return;
-    const userId = url.searchParams.get("userId");
-    if (!UUID_PATTERN.test(userId ?? "")) {
-      return rejectUpgrade(socket, "400 Bad Request", "A valid userId query parameter is required.");
-    }
-    wss.handleUpgrade(request, socket, head, (client) => wss.emit("connection", client, request, userId));
+    const found = await authorizeUpgrade(request, socket, url.searchParams.get("userId"), rejectUpgrade);
+    if (!found) return;
+    if (!found.insecure) knownUserIds.add(found.userId); // just looked up
+    wss.handleUpgrade(request, socket, head, (client) => {
+      if (found.mirrorId) trackMirror(found.mirrorId, client);
+      if (client.readyState === WebSocket.OPEN) wss.emit("connection", client, request, found.userId, found.name);
+    });
   });
 
-  wss.on("connection", (client, _request, userId) => {
+  wss.on("connection", (client, _request, userId, name) => {
     // The lookup runs while OpenAI connects. Nothing reaches a user who is not known yet.
     const lookup = getPool().query("SELECT 1 FROM users WHERE id = $1", [userId]).then(({ rowCount }) => {
       if (rowCount > 0) knownUserIds.add(userId);
@@ -858,7 +860,7 @@ export function registerNormalConversationSocket(server) {
     state.hardTimer = setTimeout(() => state.finish("hard_timeout"), config.maxMs);
 
     try {
-      const memory = readProductMemory(userId);
+      const memory = readProductMemory(userId, name);
       const session = openRealtimeSession({
         opening: memory.then((known) => openingNote(known, userId)),
         vocabulary: memory.then(productWords),

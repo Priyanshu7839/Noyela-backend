@@ -2,7 +2,47 @@
 
 The scan endpoint returns a WebSocket path such as `/api/scans/{scanId}/conversation`. The client connects to that path after the scan upload succeeds. The OpenAI API key is used only by the backend.
 
-Create an app-local user first with `POST /api/users`; it returns `{"userId":"<uuid>"}`. Keep that ID with the client and include it when uploading scans. The ID links scans to the app-local user. This ID is not an authentication credential.
+## Who is connecting
+
+The app logs in and sends `Authorization: Bearer <token>` with every request. A mirror sends `Authorization: Bearer <mirror key>` when it opens `/api/conversations/normal`. A mirror talks as its owner, or as `?userId=` when that user is a member of the mirror.
+
+| Answer when opening the socket | Meaning |
+| --- | --- |
+| `401` | No key, or the mirror was removed. The mirror must be paired again. |
+| `403` | That user does not use this mirror. |
+| `503` | The key could not be checked. Try again later. |
+
+When a mirror is removed, its open socket closes with code `1008` and reason `mirror revoked`.
+
+A bare `userId` without a login or key works only while `ALLOW_INSECURE_USER_ID=1` is set, for local testing. Never set it on a public server.
+
+### Accounts
+
+| Request | Body | Answer |
+| --- | --- | --- |
+| `POST /api/auth/signup` | `name`, `email`, `password` (8 to 200 characters) | `201` `{ "token", "user": { "id", "name", "email" } }` |
+| `POST /api/auth/login` | `email`, `password` | `200`, the same |
+| `GET /api/auth/me` | | `200` `{ "user" }` |
+| `POST /api/auth/logout` | | `204` |
+
+A login lasts 30 days and is extended while it is used. Errors are `{ "success": false, "code", "message" }` with `code` one of `invalid_name`, `invalid_email`, `invalid_password`, `email_in_use`, `wrong_login`, `login_required`, `not_yours`, `too_many_requests`.
+
+### Mirrors
+
+| Request | By | Answer |
+| --- | --- | --- |
+| `POST /api/mirrors/pairing-codes` | app | `201` `{ "code", "expiresAt" }`, valid for 10 minutes |
+| `POST /api/mirrors/claim` `{ "code", "key" }` | mirror | `200` `{ "mirrorId", "name" }` |
+| `POST /api/mirrors/pairing-codes/status` `{ "code" }` | app | `200` `{ "status": "waiting" \| "expired" \| "connected", "mirror"? }` |
+| `PATCH /api/mirrors/{id}` `{ "name" }` | app, owner only | `200` `{ "id", "name" }` |
+| `GET /api/mirrors/me` | mirror | `200` `{ "mirrorId", "user": { "id", "name" } }`: the account this key belongs to |
+| `GET /api/mirrors/me/photo` | mirror | The newest photo the user took with the phone. Its ID is the `ETag`; send it as `If-None-Match` to get `304` when nothing changed. `404` `no_photo` when there is none. |
+| `GET /api/mirrors` | app | `200` `{ "mirrors": [{ "id", "name", "owner", "pairedAt", "lastSeenAt", "inConversation" }] }` |
+| `DELETE /api/mirrors/{id}` | app, owner only | `204` |
+
+The app saves a phone photo with `POST /api/scans` and the extra field `source=phone`; the answer is `{ "scanId" }` and no conversation follows. `DELETE /api/scans/{scanId}` removes a photo and its file. Photo addresses in the history carry a signature that works for one to two days, because an `<img>` cannot send a login.
+
+`key` is 32 random bytes in lower-case hex, made by the mirror. Repeating a claim with the same code and key gives the same answer, in case the first one was lost. Otherwise it fails with `code_unknown` (404), `code_used` or `key_in_use` (409), or `code_expired` (410). A mirror that was paired before sends its old key as the bearer token while claiming; the old link then ends, so a former owner loses access.
 
 ## Audio format
 

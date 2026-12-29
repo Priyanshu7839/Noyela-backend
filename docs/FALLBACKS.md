@@ -26,3 +26,13 @@
 | The user lookup fails because the database is unreachable. | Log the error. A user already seen since the backend started may continue; anyone else is disconnected with code 1011. | A known user notices nothing; otherwise the conversation does not start. |
 | The product library is empty or cannot be loaded. | Log `no product could be recommended` and tell the model to suggest a type of product without naming a brand. | Noyela suggests what kind of product to look for. |
 | Saving a conversation row fails. | Log `conversation could not be saved`, keep talking, and save everything again with the next change. | No change; the conversation continues. |
+| `ALLOW_INSECURE_USER_ID=1` is set and a request has a user ID but no login or mirror key. | Log `user ID accepted without a login` once per start and trust the ID. Not safe to sell: anyone who knows an ID can read that person's photos and conversations. | No change. |
+| The mirror has no Wi-Fi when "Hey Noyela" is said, or for 2 minutes. | The Pi logs it and looks for a code from the phone. It stops when the Wi-Fi is back. | "I am offline. No Wi-Fi." when spoken to. |
+| A new Wi-Fi from a QR code does not work, or the backend cannot be reached from it. | The Pi deletes it and goes back to the old Wi-Fi. | "I couldn't join that Wi-Fi. Please check the password." |
+| The backend does not answer while the mirror is pairing. | The Pi repeats the same code and key for up to 60 s. | Nothing, then "Sorry, I can't connect right now." |
+| `data/mirror.json` on the Pi cannot be read. | The mirror has to be paired again. | After "Hey Noyela": "Place the QR in your app in front of the mirror." |
+| `pyzbar` or its system library is not installed on the Pi. | Only OpenCV reads the QR codes. | No change. |
+| The phone photo cannot be fetched by the mirror. | The Pi keeps the one it has and tries again after the next conversation. | No change. |
+| A voice line is not recorded yet. | The Pi plays a short tone. | A tone. |
+| The products and suggestions of a user are not read within 1.5 s of the start. | Log `user memory too late` and start without them. | She greets them by name but does not mention their products. |
+| The Pi cannot ask the backend whether it is still paired. | Keep the key and check again at the next standby or "Hey Noyela". Only a clear "removed" deletes it. | No change. |

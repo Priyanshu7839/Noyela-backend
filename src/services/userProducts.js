@@ -1,4 +1,5 @@
 import { getPool } from "../db/pool.js";
+import { logFallback } from "../utils/fallbacks.js";
 import { logger } from "../utils/logger.js";
 import { isMedicine } from "./medicines.js";
 
@@ -54,9 +55,23 @@ export async function readProducts(userId) {
 }
 
 // What Noyela should remember. Never delays or breaks the start of a conversation.
-export async function readProductMemory(userId) {
+// The first name to say aloud. People type anything into a name field, so only a plain name reaches the model.
+export function spokenName(name) {
+  const first = String(name ?? "").trim().split(/\s+/)[0];
+  return /^\p{L}[\p{L}\p{M}'’-]{0,29}$/u.test(first) ? first : null;
+}
+
+// `name` comes from the login or mirror key, which is checked before the conversation opens, so it is never late.
+export async function readProductMemory(userId, name = null) {
   let timer;
-  const late = new Promise((resolve) => { timer = setTimeout(() => resolve(NOTHING_KNOWN), MEMORY_TIMEOUT_MS); });
+  const late = new Promise((resolve) => { timer = setTimeout(() => {
+    logFallback("user memory too late", {
+      trigger: `The products and suggestions of this user were not read within ${MEMORY_TIMEOUT_MS} ms.`,
+      action: "Start the conversation without them. The name is still known.",
+      userHears: "Noyela greets them by name but does not mention their products.",
+    });
+    resolve(NOTHING_KNOWN);
+  }, MEMORY_TIMEOUT_MS); });
   const read = Promise.all([
     readProducts(userId),
     getPool().query(
@@ -69,13 +84,15 @@ export async function readProductMemory(userId) {
     logger.error("Product memory could not be read", { error: error.message });
     return NOTHING_KNOWN;
   });
-  return Promise.race([read, late]).finally(() => clearTimeout(timer));
+  const known = await Promise.race([read, late]).finally(() => clearTimeout(timer));
+  return { ...known, name: spokenName(name) };
 }
 
-export function describeMemory({ inUse, planned = [], suggestions }) {
-  if (inUse.length === 0 && planned.length === 0 && suggestions.length === 0) return "";
+export function describeMemory({ name = null, inUse, planned = [], suggestions }) {
+  const who = name ? `\n\nWHO YOU ARE TALKING TO\n- This mirror belongs to ${name}. Use the name in your greeting and then only now and then. If the person says they are someone else, believe them and stop using it.` : "";
+  if (inUse.length === 0 && planned.length === 0 && suggestions.length === 0) return who;
   const answer = { swap: "they plan to try it", keep: "they declined it" };
-  return `
+  return `${who}
 
 WHAT YOU REMEMBER ABOUT THIS USER
 ${inUse.map((p) => `- Uses ${p.name}${p.category ? ` (${p.category})` : ""}${p.details?.made_for?.length ? `, made for ${p.details.made_for.slice(0, 3).join(", ")}` : ""}${p.feedback ? `. They said: ${p.feedback}` : ""}`).join("\n") || "- No products known yet"}
@@ -86,20 +103,21 @@ ${suggestions.map((s) => `- On ${s.day} you suggested ${s.name}${s.concern ? ` f
 }
 
 // Product names help the transcription spell what the user says.
-export function productWords({ inUse, planned = [] }) {
+export function productWords({ name = null, inUse, planned = [] }) {
   const names = [...inUse, ...planned].slice(0, 12).map((p) => p.name.split(" | ")[0].slice(0, 60));
-  return names.length ? `Their products: ${names.join(", ")}.` : "";
+  return [name && `The user is called ${name}.`, names.length && `Their products: ${names.join(", ")}.`].filter(Boolean).join(" ");
 }
 
 // Said to the model right before its greeting, because it ignores this inside the long prompt.
-export function openingNote({ inUse, planned = [] }, userId) {
-  if (inUse.length === 0 && planned.length === 0) return null;
+export function openingNote({ name = null, inUse, planned = [] }, userId) {
+  const hello = name ? ` Say hello to them by name: ${name}.` : "";
+  if (inUse.length === 0 && planned.length === 0) return name ? `Greet the user in one or two short sentences and ask what you can help with.${hello}` : null;
   const due = [...planned, ...inUse].find((p) => !p.asked_at || Date.now() - new Date(p.asked_at) > ASK_AGAIN_DAYS * 86_400_000);
-  if (!due) return "Greet the user as someone you know, in one or two short, fresh sentences. Do not ask about a product this time.";
+  if (!due) return `Greet the user as someone you know, in one or two short, fresh sentences. Do not ask about a product this time.${hello}`;
   getPool().query("UPDATE user_products SET asked_at = NOW() WHERE user_id = $1 AND key = $2", [userId, due.key])
     .catch((error) => logger.warn("Could not note the greeting", { error: error.message }));
-  if (due.status === "planned") return `Greet the user as someone you have met before, in one or two short sentences, and ask if they have started ${due.name} yet. Use a short spoken name for it, just brand and type.`;
-  return `Greet the user as someone you have met before, in one or two short sentences, and ask how ${due.name} is working for them. Use a short spoken name for it, just brand and type.`;
+  if (due.status === "planned") return `Greet the user as someone you have met before, in one or two short sentences, and ask if they have started ${due.name} yet. Use a short spoken name for it, just brand and type.${hello}`;
+  return `Greet the user as someone you have met before, in one or two short sentences, and ask how ${due.name} is working for them. Use a short spoken name for it, just brand and type.${hello}`;
 }
 
 // Records the answer once. A repeated or later answer returns the first one.

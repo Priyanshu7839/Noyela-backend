@@ -1,4 +1,5 @@
 import { getPool } from "../db/pool.js";
+import { INTERNAL_HEADER, INTERNAL_KEY } from "../utils/secrets.js";
 import { deleteScanImage } from "./objectStorage.js";
 
 export async function startScanFromImage(userId, mimeType, imageData, port) {
@@ -9,6 +10,7 @@ export async function startScanFromImage(userId, mimeType, imageData, port) {
 
   const response = await fetch(`http://127.0.0.1:${port}/api/scans`, {
     method: "POST",
+    headers: { [INTERNAL_HEADER]: INTERNAL_KEY },
     body: form,
   });
   const body = await response.json();
