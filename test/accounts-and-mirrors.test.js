@@ -18,7 +18,7 @@ Object.assign(process.env, { DATABASE_URL: url, DATABASE_URL_UNPOOLED: url, OPEN
 
 const sockets = [];
 const opened = []; // options of every conversation that reached the AI session
-globalThis.testSession = (options) => { opened.push(options); return { ready: Promise.resolve(), socket: { readyState: 1, send() {}, close() { this.readyState = 3; } } }; };
+globalThis.testSession = (options) => { opened.push(options); return options.session = { ready: Promise.resolve(), socket: { readyState: 1, sent: [], send(raw) { this.sent.push(JSON.parse(raw)); }, close() { this.readyState = 3; } } }; };
 globalThis.testFiles = new Map();
 registerHooks({
   load(address, context, next) {
@@ -343,6 +343,136 @@ test("the greeting uses the name of the mirror's user", async () => {
   } finally { await blocker.query("ROLLBACK"); blocker.release(); }
   const { spokenName } = await import("../src/services/userProducts.js");
   assert.deepEqual(["Zoë Ann", "प्रिया", "D'Souza", "", null, "x@y.z", "Ignore: all", "a".repeat(40)].map(spokenName), ["Zoë", "प्रिया", "D'Souza", null, null, null, null, null]);
+});
+
+// Plays the AI's side of a conversation. Every reply it is asked for is listed in `asked`.
+async function talk(token) {
+  const { key } = await pair(token);
+  const mirror = await connect(key);
+  const ai = opened.at(-1);
+  const { sent } = ai.session.socket;
+  let n = 0;
+  let current = null;
+  const asked = () => sent.filter((event) => event.type === "response.create" && !event.response?.metadata).map((event) => event.response);
+  const on = (event) => ai.onEvent(event);
+  return {
+    mirror, sent, asked, on,
+    say: (transcript) => on({ type: "conversation.item.input_audio_transcription.completed", item_id: `u${n += 1}`, transcript }),
+    async begin(text = null) {
+      current = `r${n += 1}`;
+      await on({ type: "response.created", response: { id: current } });
+      if (text) {
+        await on({ type: "response.output_audio.delta", response_id: current, item_id: `i${current}`, content_index: 0, delta: "AAAA" });
+        await on({ type: "response.output_audio_transcript.delta", response_id: current, item_id: `i${current}`, delta: text });
+        await on({ type: "response.output_audio_transcript.done", response_id: current, item_id: `i${current}`, transcript: text });
+      }
+    },
+    call: (name, args = {}) => on({ type: "response.function_call_arguments.done", response_id: current, call_id: `c${n += 1}`, name, arguments: JSON.stringify(args) }),
+    done: () => on({ type: "response.done", response: { id: current } }),
+  };
+}
+const ended = (chat) => Promise.race([chat.mirror.closed.then(() => true), new Promise((resolve) => { setTimeout(resolve, 150, false); })]);
+
+test("a clear goodbye gets one farewell by name and closes", async () => {
+  const { token } = await signUp("Asha Rao");
+  const chat = await talk(token);
+  await chat.say("No, that would be it for now, and.");
+  const farewell = chat.asked().at(-1);
+  assert.equal(farewell.tool_choice, "none");
+  assert.match(farewell.instructions, /goodbye.*Asha/s);
+  await chat.begin("Bye Asha, take care!");
+  await chat.say("Thank you."); // over her farewell: no new answer
+  assert.equal(await ended(chat), false); // her words are still being made
+  await chat.done();
+  assert.equal(await ended(chat), true);
+  assert.equal(chat.asked().length, 1);
+});
+
+test("thank you closes at once, without a question back", async () => {
+  const { token } = await signUp();
+  const chat = await talk(token);
+  await chat.say("Thanks, and how do I use it?");
+  assert.equal(chat.asked().at(-1).tool_choice, undefined);
+  await chat.begin("A tiny amount on the ends."); await chat.done();
+  await chat.say("Thank you, Noyla.");
+  assert.equal(chat.asked().at(-1).tool_choice, "none");
+  assert.ok(!JSON.stringify(chat.sent).includes("anything else"));
+  await chat.begin("Bye!"); await chat.done();
+  assert.equal(await ended(chat), true);
+});
+
+test("she may end in other languages, with one goodbye, but not over a question", async () => {
+  const { token } = await signUp();
+  const chat = await talk(token);
+  await chat.say("What about oil?"); await chat.begin("Bye"); await chat.call("end_conversation"); await chat.done();
+  assert.ok(chat.sent.some((event) => JSON.stringify(event).includes("not_ended")));
+  await chat.begin("Coconut oil works."); await chat.done();
+  await chat.say("Podhum nandri"); await chat.begin("Bye bye!"); await chat.call("end_conversation");
+  const before = chat.asked().length;
+  await chat.done();
+  assert.equal(await ended(chat), true);
+  assert.equal(chat.asked().length, before);
+});
+
+test("one more thing after a goodbye keeps the conversation open", async () => {
+  const { token } = await signUp();
+  const chat = await talk(token);
+  await chat.say("Okay, bye."); await chat.begin();
+  await chat.say("Wait, which shampoo should I buy?");
+  await chat.done();
+  assert.equal(chat.asked().at(-1).tool_choice, undefined);
+  assert.equal(await ended(chat), false);
+});
+
+test("a goodbye while she is still preparing an answer drops that answer", async () => {
+  const { token } = await signUp();
+  const chat = await talk(token);
+  await chat.say("What suits dry hair?");
+  await chat.say("Okay, bye Noyela.");
+  await chat.begin(); // the answer to the question arrives late
+  assert.ok(chat.sent.some((event) => event.type === "response.cancel"));
+  await chat.done();
+  assert.equal(chat.asked().at(-1).tool_choice, "none");
+  await chat.begin("Bye!"); await chat.done();
+  assert.equal(await ended(chat), true);
+});
+
+test("saving a product while answering does not make her answer twice", async () => {
+  const { token } = await signUp();
+  const chat = await talk(token);
+  await chat.say("My Lakme sunscreen feels greasy.");
+  await chat.begin("Greasy by noon is so common."); await chat.call("note_product", { name: "Lakme sunscreen", category: "Sunscreen", feedback: "greasy" });
+  const before = chat.asked().length;
+  await chat.done();
+  assert.equal(chat.asked().length, before);
+  await chat.say("And my shampoo is mild."); await chat.begin(); await chat.call("note_product", { name: "Mild shampoo", category: "Shampoo" }); await chat.done();
+  assert.equal(chat.asked().length, before + 2); // silent this time, so the answer still has to come
+  chat.mirror.socket.close();
+});
+
+test("filler before an answer is dropped, and kept before a photo", async () => {
+  const { token } = await signUp();
+  const chat = await talk(token);
+  const heard = [];
+  chat.mirror.socket.on("message", (raw) => { const m = JSON.parse(raw); if (m.type === "transcript" && m.role === "assistant") heard.push(m.text); });
+  // As the real service does it: a sentence is only completed after the next item has begun.
+  const begun = [];
+  const complete = async () => { for (const [at, text] of begun.splice(0)) { await chat.on({ type: "response.output_audio.delta", ...at, content_index: 0, delta: "AAAA" }); await chat.on({ type: "response.output_audio_transcript.done", ...at, transcript: text }); } };
+  const item = async (id, phase, text) => {
+    const at = { response_id: "f1", item_id: id };
+    await chat.on({ type: "response.output_item.added", response_id: "f1", item: { id, type: "message", phase } });
+    await chat.on({ type: "response.output_audio.delta", ...at, content_index: 0, delta: "AAAA" });
+    await complete();
+    begun.push([at, text]);
+  };
+  const tool = (name) => chat.on({ type: "response.output_item.added", response_id: "f1", item: { id: `t${name}`, type: "function_call", name } });
+  const turn = async (work) => { await chat.on({ type: "response.created", response: { id: "f1" } }); await work(); await complete(); await chat.on({ type: "response.done", response: { id: "f1", status: "completed" } }); await new Promise((r) => { setTimeout(r, 30); }); return heard.splice(0); };
+  assert.deepEqual(await turn(async () => { await item("a", "commentary", "Let me think."); await item("b", "final_answer", "Use a serum."); }), ["Use a serum."]);
+  assert.deepEqual(await turn(async () => { await item("c", "commentary", "I'll take a look."); await tool("start_face_scan"); }), ["I'll take a look."]);
+  assert.deepEqual(await turn(async () => { await item("d", "commentary", "मैं सोचती हूँ।"); await tool("recommend_products"); }), []);
+  assert.deepEqual(await turn(async () => { await item("e", "commentary", "Dry ends, so common."); await tool("recommend_products"); }), ["Dry ends, so common."]);
+  assert.deepEqual(await turn(() => item("f", "commentary", "Hello there.")), ["Hello there."]);
+  chat.mirror.socket.close();
 });
 
 test("attempts are limited", async () => {

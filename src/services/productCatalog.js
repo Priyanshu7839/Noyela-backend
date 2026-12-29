@@ -6,7 +6,7 @@ import { lookUpProduct } from "./productLookup.js";
 import { matchProduct, recommendProducts } from "./productRecommender.js";
 import { buildRoutine } from "./routineBuilder.js";
 
-const LOOKUP_WAIT_MS = 4_500; // she says a few words meanwhile; a slower result is still saved
+const LOOKUP_WAIT_MS = 1_500; // the user is waiting; what arrives later is still told to her
 const REFRESH_MS = 60 * 60 * 1000;
 let products = [];
 let loadedAt = 0;
@@ -43,6 +43,10 @@ function findKnown(record, name) {
     ?? (wanted.length < 2 ? undefined : mine.find((item) => { const have = new Set(nameWords(item.name)); return wanted.every((word) => have.has(word)); }));
 }
 
+// "Mild shampoo" or "sabun" names no product that could be looked up.
+const GENERIC = new Set("a an the my some any just only basic simple mild gentle normal regular ordinary plain daily cheap local herbal natural homemade home medicated anti dandruff hair face facial skin body scalp lip lips eye under hand bar liquid soap sabun shampoo conditioner cleanser wash facewash face-wash scrub cream moisturiser moisturizer lotion sunscreen sunblock spf serum toner mask oil coconut almond castor mustard olive argan gel wax balm powder water rose aloe vera multani mitti besan haldi turmeric curd honey lemon sheet pack spray mist nothing none no of for and with product".split(" "));
+const isGeneric = (name) => nameWords(name).every((word) => GENERIC.has(word) || /^\d+$/.test(word));
+
 // Finds out what each product is, unless it is in our own list or already known. Waits a few seconds at most.
 async function describeCurrent(args, record) {
   const market = args.market === "US" ? "US" : "IN";
@@ -52,7 +56,7 @@ async function describeCurrent(args, record) {
     Promise.all(current.map(async (item) => {
       const before = findKnown(record, item.name);
       if (before) Object.assign(item, { name: before.name, details: before.details ?? null, sku: before.sku ?? null, image: before.image ?? null });
-      if (item.details || isMedicine(item.name) || matchProduct(products, market, item.name)) return;
+      if (item.details || isGeneric(item.name) || isMedicine(item.name) || matchProduct(products, market, item.name)) return;
       const details = await lookUpProduct(item.name, market);
       if (!details) return;
       item.details = details;

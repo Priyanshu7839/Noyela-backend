@@ -5,16 +5,17 @@ import { config } from "../config/env.js";
 import { getPool } from "../db/pool.js";
 import { ConversationRecord } from "../services/conversationRecord.js";
 import { ConversationManager } from "../services/conversationManager.js";
-import { EndConfirmationGate, endConfirmationQuestion, hasSpeechContent } from "../services/endConfirmationGate.js";
+import { farewell, isGoodbye, isQuestion } from "../services/closing.js";
+import { hasSpeechContent } from "../services/endConfirmationGate.js";
 import { NormalConversationPrompt } from "../prompts/normalConversationPrompt.js";
-import { endConversationTool, isBenignRealtimeError, openRealtimeSession, requestEndConfirmationTool } from "../services/realtimeSession.js";
+import { endConversationTool, isBenignRealtimeError, openRealtimeSession } from "../services/realtimeSession.js";
 import { discardScan, startScanFromImage } from "../services/normalScanHandoff.js";
 import { judgeOverlap } from "../services/overlapSpeech.js";
 import { loadProducts, runProductTool } from "../services/productCatalog.js";
 import { noteProductTool, recommendProductsTool } from "../services/productRecommender.js";
 import { transcriptStore } from "../services/transcriptStore.js";
 import { triggerReport } from "../services/reportTrigger.js";
-import { describeMemory, openingNote, productWords, readProductMemory } from "../services/userProducts.js";
+import { describeMemory, openingNote, productWords, readProductMemory, spokenName } from "../services/userProducts.js";
 import { createRoutineTool } from "../services/routineBuilder.js";
 import { logFallback } from "../utils/fallbacks.js";
 import { logger } from "../utils/logger.js";
@@ -35,6 +36,7 @@ const SCAN_CHECK = "scan_check";
 const FACE_CHECK = "face_check";
 const FACE_CHECK_TIMEOUT_MS = 5_000;
 const MAX_PHOTOS = 8; // per conversation, to keep its cost and context bounded
+const CLOSING_MS = 10_000; // the farewell never takes longer than this
 const MAX_RETAKES = 2; // then the photo is used as it is
 const scanCheckTool = (name, description) => ({
   type: "function", name, description, parameters: { type: "object", properties: {}, required: [] },
@@ -115,7 +117,38 @@ function requestReply(state) {
     return;
   }
   state.replySent = true;
-  state.realtimeSocket.send(JSON.stringify({ type: "response.create", response: { output_modalities: ["audio"] } }));
+  state.farewellSent = state.closing;
+  state.realtimeSocket.send(JSON.stringify({ type: "response.create", response: {
+    output_modalities: ["audio"],
+    ...(state.closing ? { tool_choice: "none", instructions: farewell(state.name, state.language?.split(",")[0]) } : {}),
+  } }));
+}
+
+// The user is done: one farewell, then the conversation closes whatever happens.
+function startClosing(state) {
+  if (state.closing) return;
+  state.closing = true;
+  state.farewellId = null;
+  clearTimeout(state.closingTimer);
+  state.closingTimer = setTimeout(() => state.finish("user_done"), CLOSING_MS);
+}
+
+function stopClosing(state) {
+  clearTimeout(state.closingTimer);
+  state.closing = false;
+  state.farewellSent = false;
+  state.farewellId = null;
+}
+
+// What the user's words mean for the end of the conversation. False when nothing more should be said now.
+function followClosing(state, text) {
+  state.lastWords = text;
+  if (state.closing) {
+    if (isGoodbye(text) || text.trim().split(/\s+/).length < 3) return false; // "thank you" over her farewell
+    stopClosing(state); // one more thing after all
+  }
+  if (isGoodbye(text)) startClosing(state);
+  return true;
 }
 
 function cancelActiveResponse(state) {
@@ -135,7 +168,7 @@ function cancelActiveResponse(state) {
 function holdUnspokenReply(state) {
   if (state.activeResponseIds.size === 0) return;
   if ([...state.activeResponseIds].some((id) => state.audibleResponseIds.has(id))) return;
-  if (state.awaitingScanImage || state.pendingToolOutput || state.pendingEnd) return;
+  if (state.awaitingScanImage || state.pendingToolOutput) return;
   cancelActiveResponse(state);
   state.replyHeld = true;
 }
@@ -269,6 +302,34 @@ function failScan(state, reason) {
   return true;
 }
 
+// The model marks remarks such as "let me think" as commentary. Before a photo they are useful, and before
+// another tool a remark about the user fills the wait. Before the answer itself they would be a second answer.
+const PROCESS_TALK = /\b(?:let me|let'?s see|one (?:moment|second|sec)|just a (?:moment|second|sec)|hold on|give me|think(?:ing)?|line up|pull up|look(?:ing)? (?:for|up)|search(?:ing)?|sochti|soch rahi|dekhti hoon)\b|सोच|देखती हूँ|ढूँढ|ढूंढ|एक (?:पल|सेकंड|मिनट)/iu;
+
+const isFiller = (item) => item.type === "message" && item.phase === "commentary";
+
+async function sortItem({ item, response_id: responseId }, state) {
+  // The rest of a filler sentence can still arrive after the next item has begun, so note what follows and decide
+  // once its text is complete.
+  for (const [id, held] of state.filler) if (held.responseId === responseId && !held.next) { held.next = item; await decideFiller(id, state); }
+  if (isFiller(item)) state.filler.set(item.id, { responseId, events: [], next: null, dropped: false });
+}
+
+async function decideFiller(id, state, last = false) {
+  const held = state.filler.get(id);
+  if (!held || held.dropped || (!held.next && !last)) return;
+  const { next, events } = held;
+  const text = events.findLast((one) => one.type === "response.output_audio_transcript.done")?.transcript;
+  let wanted = !next || next.name === "start_face_scan";
+  if (next?.type === "function_call" && !wanted && next.name !== "end_conversation") {
+    if (text === undefined && !last) return; // not complete yet
+    wanted = Boolean(text) && !PROCESS_TALK.test(text.replaceAll("’", "'"));
+  }
+  if (!wanted) { held.dropped = true; held.events = []; return; } // stays listed, so that late pieces are dropped too
+  state.filler.delete(id); // late pieces now go straight through
+  for (const one of events) await handleRealtimeEvent(one, state);
+}
+
 async function handleRealtimeEvent(event, state) {
   const { client, realtimeSocket, userId, port } = state;
   const purpose = event.response?.metadata?.purpose;
@@ -278,6 +339,13 @@ async function handleRealtimeEvent(event, state) {
     return purpose === SCAN_CHECK ? handleScanCheck(event, state) : handleFaceCheck(event, state);
   }
   if (state.scanCheckIds.has(event.response_id)) return;
+  if (event.type === "response.output_item.added") return sortItem(event, state);
+  // Filler is only kept until it is clear what follows it.
+  if (state.filler.has(event.item_id) && /^response\.output_audio/.test(event.type)) {
+    const held = state.filler.get(event.item_id);
+    if (!held.dropped) held.events.push(event);
+    return decideFiller(event.item_id, state);
+  }
   if (event.type === "response.output_audio.delta") {
     if (state.staleResponseIds.has(event.response_id)) return;
     state.audibleResponseIds.add(event.response_id);
@@ -294,6 +362,12 @@ async function handleRealtimeEvent(event, state) {
   if (event.type === "response.created" && event.response?.id) {
     state.replySent = false;
     state.openResponseIds.add(event.response.id);
+    if (state.closing && state.farewellSent) state.farewellId = event.response.id;
+    else if (state.closing) { // asked for before the user said goodbye
+      state.replyQueued = false;
+      cancelActiveResponse(state);
+      state.replyQueued = true;
+    }
     if (!state.staleResponseIds.has(event.response.id)) state.activeResponseIds.add(event.response.id);
     return;
   }
@@ -342,10 +416,14 @@ async function handleRealtimeEvent(event, state) {
       }
       return;
     }
+    if (state.closing && !followClosing(state, text)) {
+      if (overlap) send(client, { type: "audio.resume" });
+      if (state.replyHeld) { state.replyHeld = false; requestReply(state); }
+      return;
+    }
     state.replyHeld = false;
     state.idleBefore = { since: state.idleSince, asked: state.idleAsked }; // restored if the words were not for her
     state.touch();
-    state.endGate.observeUserText(text);
     if (state.scanId) await transcriptStore.replace(state.scanId, event.item_id, "user", text);
     state.record.addMessage(event.item_id, "user", text);
     send(client, { type: "transcript", role: "user", itemId: event.item_id, text, final: true });
@@ -357,6 +435,7 @@ async function handleRealtimeEvent(event, state) {
     }
     addTranscript(state, text);
     noteLanguage(state, text);
+    followClosing(state, text);
     // Real words stop what she is saying; noise never gets this far.
     state.cutOff = overlap;
     cancelActiveResponse(state);
@@ -397,67 +476,28 @@ async function handleRealtimeEvent(event, state) {
   }
 
   if (event.type === "response.function_call_arguments.done" && ["recommend_products", "note_product", "create_routine"].includes(event.name)) {
-    state.pendingToolOutput = { callId: event.call_id, output: await runProductTool(event.name, event.arguments, state.record) };
+    state.pendingToolOutput = { callId: event.call_id, output: await runProductTool(event.name, event.arguments, state.record), quiet: event.name === "note_product" };
     return;
   }
-
-  const rejectEnd = () => {
-    logFallback("end request without a clear goodbye", {
-      trigger: "The model asked to end the conversation but the latest non-empty user transcript was not a goodbye.",
-      action: "Reject the tool call and tell the model to continue the conversation.",
-      userHears: "Noyela keeps talking normally.",
-    });
-    state.pendingToolOutput = {
-      callId: event.call_id,
-      output: {
-        status: "rejected",
-        message: "The user has not asked to end. Continue the conversation normally and do not ask about ending.",
-      },
-    };
-  };
 
   if (event.type === "response.function_call_arguments.done" && event.name === "end_conversation") {
-    if (!state.endGate.hasGoodbyeIntent()) {
-      rejectEnd();
-    } else if (!state.manager) {
-      state.pendingEnd = true; // normal conversation: a clear goodbye is enough
-    } else if (state.endGate.consume()) {
-      state.pendingEnd = true;
+    if (state.closing) return;
+    if (!isQuestion(state.lastWords)) { // she understood a goodbye, for example in another language
+      startClosing(state);
+      if (state.audibleResponseIds.has(event.response_id)) state.farewellId = event.response_id; // she already said goodbye
     } else {
-      state.endGate.request();
-      state.pendingToolOutput = {
-        callId: event.call_id,
-        output: {
-          status: "not_confirmed",
-          message: `Do not end the conversation. Ask the user for explicit confirmation by saying: ${endConfirmationQuestion(state.endGate.confirmations)}`,
-        },
-      };
-    }
-    return;
-  }
-
-  if (event.type === "response.function_call_arguments.done" && event.name === "request_end_confirmation") {
-    if (!state.endGate.hasGoodbyeIntent()) {
-      rejectEnd();
-    } else if (!state.manager) {
-      state.pendingToolOutput = {
-        callId: event.call_id,
-        output: { status: "not_needed", message: "There is no face scan to confirm. Say a short farewell and call end_conversation." },
-      };
-    } else {
-      state.endGate.request();
-      state.pendingToolOutput = {
-        callId: event.call_id,
-        output: {
-          status: "confirmation_required",
-          message: `Ask the user this exact confirmation question and wait for a clear yes or no: ${endConfirmationQuestion(state.endGate.confirmations)}`,
-        },
-      };
+      state.pendingToolOutput = { callId: event.call_id, output: { status: "not_ended", message: "The user asked something. Answer it, and do not ask whether to end." } };
     }
     return;
   }
 
   if (event.type === "response.done") {
+    for (const [id, held] of [...state.filler]) {
+      if (held.responseId !== event.response?.id) continue;
+      if (event.response.status !== "cancelled") await decideFiller(id, state, true); // when nothing followed, it was all she had to say
+      state.filler.delete(id);
+    }
+    const spoke = state.audibleResponseIds.has(event.response?.id);
     if (event.response?.id) {
       state.activeResponseIds.delete(event.response.id);
       state.staleResponseIds.delete(event.response.id);
@@ -469,7 +509,19 @@ async function handleRealtimeEvent(event, state) {
       send(client, { type: "usage", inputTokens: event.response.usage.input_tokens });
     }
     send(client, { type: "response_done", responseId: event.response?.id });
-    if (state.pendingToolOutput) {
+    if (state.closing) {
+      if (event.response?.id && event.response.id === state.farewellId) return state.finish("user_done");
+      for (const other of state.pendingOutputs) addFunctionOutput(realtimeSocket, other.callId, other.output);
+      state.pendingToolOutput = null;
+      state.replyQueued = false;
+      return requestReply(state);
+    }
+    if (spoke && !state.replyQueued && state.pendingOutputs.length > 0 && state.pendingOutputs.every((pending) => pending.quiet)) {
+      // She already answered while saving what the user said. A second reply would answer twice.
+      for (const { callId, output } of state.pendingOutputs) addFunctionOutput(realtimeSocket, callId, output);
+      state.pendingToolOutput = null;
+    } else if (state.pendingToolOutput) {
+      if (spoke && state.spoken.text) state.pendingOutputs.at(-1).output = { ...state.pendingOutputs.at(-1).output, already_said: state.spoken.text.slice(0, 300), next: "The user heard already_said. Go straight to the answer: no greeting, no reaction, nothing said twice." };
       const pending = state.pendingOutputs.at(-1);
       for (const other of state.pendingOutputs.slice(0, -1)) addFunctionOutput(realtimeSocket, other.callId, other.output);
       state.pendingToolOutput = null;
@@ -479,11 +531,6 @@ async function handleRealtimeEvent(event, state) {
     } else if (state.replyQueued) {
       state.replyQueued = false;
       if (!state.scanToolCallId) requestReply(state);
-    }
-    if (state.pendingEnd) {
-      state.pendingEnd = false;
-      state.finish("model_end");
-      return;
     }
     if (state.awaitingScanImage && !state.scanStartSent) {
       state.scanStartSent = true;
@@ -717,13 +764,13 @@ async function handleClientMessage(raw, { client, realtimeSocket, touch, ended, 
       return send(client, { type: "error", message: "text must be a non-empty string." });
     }
     touch();
-    state.endGate.observeUserText(message.text);
     state.record.addMessage(null, "user", message.text);
     realtimeSocket.send(JSON.stringify({
       type: "conversation.item.create",
       item: { type: "message", role: "user", content: [{ type: "input_text", text: message.text }] },
     }));
     noteLanguage(state, message.text);
+    followClosing(state, message.text);
     requestReply(state);
     return;
   }
@@ -783,12 +830,16 @@ export function registerNormalConversationSocket(server) {
       pendingScan: null,
       scanRequestStarted: false,
       awaitingScanImage: false,
-      endGate: new EndConfirmationGate(),
+      name: spokenName(name),
+      closing: false,
+      closingTimer: null,
+      farewellSent: false,
+      farewellId: null,
+      lastWords: "",
       // One reply can call several tools, and each call needs its output. Setting adds one, null clears them.
       pendingOutputs: [],
       get pendingToolOutput() { return this.pendingOutputs[0] ?? null; },
       set pendingToolOutput(output) { this.pendingOutputs = output ? [...this.pendingOutputs, output] : []; },
-      pendingEnd: false,
       scanStartSent: false,
       scanToolCallId: null,
       scanId: null,
@@ -801,6 +852,7 @@ export function registerNormalConversationSocket(server) {
       scanCheckIds: new Set(),
       scanSaving: null,
       faceChecks: new Map(),
+      filler: new Map(), // item id -> what is held back of it
       retakes: 0,
       replyHeld: false,
       overlap: false,
@@ -818,6 +870,7 @@ export function registerNormalConversationSocket(server) {
       pauseIdle: () => clearTimeout(state.idleTimer),
       touch: null,
       finish: (reason) => {
+        clearTimeout(state.closingTimer);
         if (state.manager) return state.manager.end(reason);
         if (ended) return;
         ended = true;
@@ -870,7 +923,7 @@ export function registerNormalConversationSocket(server) {
         }),
         createResponse: false,
         interruptResponse: false,
-        tools: [startFaceScanTool, recommendProductsTool, createRoutineTool, noteProductTool, stayQuietTool, requestEndConfirmationTool, endConversationTool],
+        tools: [startFaceScanTool, recommendProductsTool, createRoutineTool, noteProductTool, stayQuietTool, endConversationTool],
         onEvent: (event) => {
           eventQueue = eventQueue.then(() => (ended ? undefined : handleRealtimeEvent(event, state)));
           return eventQueue;

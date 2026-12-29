@@ -157,6 +157,6 @@ The backend must be running with `npm start`; `OPENAI_API_KEY` must be configure
 
 ## When a conversation ends
 
-- Normal conversation: a clear goodbye makes the model call `end_conversation`; the backend finishes with reason `model_end`. Otherwise, after `IDLE_MS` without real words from the user, Noyela asks if they are still there and closes 25 seconds later with reason `user_silent`. The Pi sends a short silent chunk every few seconds while the assistant is being played so long replies are not cut off.
-- Face scan conversation: two confirmations are required (unchanged) and the same check-in applies when the user is silent; the report is still prepared. As a safety net the Pi closes the socket itself after `NOYELA_FACE_IDLE_S`.
+- A clear goodbye ("bye", "that would be it", "bas itna", "बाय") gets one short farewell and the backend closes with reason `user_done`, with or without a photo, 10 s later at the latest. A plain "thank you" counts too. She never asks for confirmation. After `IDLE_MS` without real words from the user, Noyela asks if they are still there and closes 25 seconds later.
+- After a photo the report is prepared when the conversation closes. As a safety net the Pi closes the socket itself after `NOYELA_FACE_IDLE_S`.
 - After `status: ending` or `status: report_pending` the socket closes. The Pi first plays the audio it has already received.

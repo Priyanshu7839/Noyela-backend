@@ -20,7 +20,7 @@
 | The normal conversation Realtime context reaches its token limit. | Log the context event and continue with the remaining model context. | No warning is spoken; normal conversation continues. |
 | OpenAI reports speech but the user transcript is empty, wordless, or transcription failed (normal conversation). | Log `empty user transcript ignored`, create no reply, leave the end-confirmation gate untouched, and delete the audio item. | Nothing; Noyela does not respond to noise. |
 | The Pi sends `scan.error`, or no `scan.image` arrives within 90 s of `scan.start`. | Log `face scan capture failed on the Pi`, keep the socket open, resume the idle timer, and return an `unavailable` tool result. | Noyela says it could not get a clear photo and invites a retry. |
-| The model calls `request_end_confirmation` or `end_conversation` but the latest real user transcript was not a goodbye. | Log `end request without a clear goodbye` and return a `rejected` tool result. | Noyela keeps talking normally. |
+| The model calls `end_conversation` although the last words were a question. | Return `not_ended`: she answers the question. | The answer. |
 | A Realtime error is a benign race (cancel with no active response, truncate of an unknown or short item, response already active, empty commit). | Log a warning and keep the session open instead of ending it. | No change. |
 | `REALTIME_NOISE_REDUCTION` is missing or empty. | Log the fallback and use `far_field` (user about 1 m away). Accepts `near_field`, `far_field`, or `off`. | No spoken change. |
 | The user lookup fails because the database is unreachable. | Log the error. A user already seen since the backend started may continue; anyone else is disconnected with code 1011. | A known user notices nothing; otherwise the conversation does not start. |
@@ -36,3 +36,5 @@
 | A voice line is not recorded yet. | The Pi plays a short tone. | A tone. |
 | The products and suggestions of a user are not read within 1.5 s of the start. | Log `user memory too late` and start without them. | She greets them by name but does not mention their products. |
 | The Pi cannot ask the backend whether it is still paired. | Keep the key and check again at the next standby or "Hey Noyela". Only a clear "removed" deletes it. | No change. |
+| The farewell takes longer than 10 s or fails. | Close the conversation anyway. | Possibly no farewell; the light goes back to warm white. |
+| A web lookup of the user's product takes longer than 1.5 s. | Answer without it; the facts reach her later in the conversation. | No change. |

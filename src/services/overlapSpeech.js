@@ -4,7 +4,7 @@
 //   "stop"   the words replace what she was saying
 const HUM = /^(?:h+m+|m+h*m*|u+h+|u+m+|a+h+|o+h+|e+r+|हम्+|हूँ|हूं|उम्+|अ+|ओह)$/iu;
 const LISTENING = new Set(["yeah", "yes", "yep", "ok", "okay", "right", "sure", "nice", "good", "cool", "wow", "haan", "han", "ha", "ji", "achha", "acha", "accha", "theek", "thik", "hai", "sahi", "हाँ", "हां", "हा", "जी", "अच्छा", "ठीक", "है", "सही", "ओके"]);
-const STOP_WORDS = new Set(["stop", "no", "enough", "quiet", "bas", "chup", "nahi", "nahin", "cancel", "बस", "चुप", "नहीं", "स्टॉप", "बंद"]);
+const STOP_WORDS = new Set(["stop", "no", "enough", "quiet", "bas", "chup", "nahi", "nahin", "cancel", "bye", "goodbye", "बाय", "बस", "चुप", "नहीं", "स्टॉप", "बंद"]);
 const WAIT = /^(?:(?:just |please |hey |okay |ok )*(?:wait|hold on|hang on|one (?:second|minute|moment|sec)|a (?:second|minute|moment|sec)|pause|ruko|ruk jao|ruk ja|rukiye|ek (?:minute|min|second|sec)|रुको|रुकिए|रुकिये|रुक जाओ|रुक जा|एक (?:मिनट|सेकंड)|वेट)(?: please| ek (?:minute|second)| a (?:minute|second|moment)| ज़रा| जरा)*)$/iu;
 const GREETING = /^(?:hey|hi|hello|hay|he|ok|okay|हे|हाय|है|हेलो)$/iu;
 const words = (text) => String(text ?? "").toLowerCase().normalize("NFC").match(/[\p{L}\p{M}\p{N}']+/gu) ?? [];
