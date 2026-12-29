@@ -37,7 +37,12 @@ Ask for the network name and password, then show the QR without `code`. The mirr
 | Done | `connected`: "Connected." |
 | "Hey Noyela" without Wi-Fi | `offline_setup`: "I am offline. No Wi-Fi.", then it looks for a code for 2 minutes |
 | The code is visible but too close or blurred | `move_back` |
-| The Wi-Fi did not work; it went back to the old one | `wifi_failed` |
+| The network refused the password; it went back to the old Wi-Fi | `wifi_failed` |
+| The network was not found within 25 s, even with a slightly different spelling | `wifi_missing` |
+| It joined, but the backend cannot be reached from there | `wifi_no_internet` |
+| Any other problem, such as the missing Wi-Fi permission | `wifi_error` |
 | The code is expired or already used | `code_expired` |
 
 `./run.sh setup --dry-run` reads a code and shows what it would do without changing anything. The key is kept in `~/mirror/data/mirror.json` and the photo in `~/mirror/data/user.jpg`, both readable only by the mirror's user.
+
+An iPhone hotspot is only visible while its Personal Hotspot page is open or a device is connected to it. iPhone names often contain a curly apostrophe ("Priya’s iPhone"); the mirror also finds it when it was typed with a straight one. If joining fails, the mirror tries once more with plain WPA2, because phones offer WPA2 and WPA3 together.

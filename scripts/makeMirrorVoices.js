@@ -26,6 +26,9 @@ const LINES = {
   pairing: "Pairing.",
   connected: "Connected.",
   wifi_failed: "I couldn't join that Wi-Fi. Please check the password.",
+  wifi_missing: "I can't find that Wi-Fi. Please check the name, and keep the hotspot page open on your phone.",
+  wifi_no_internet: "I joined that Wi-Fi, but it has no internet.",
+  wifi_error: "I couldn't change the Wi-Fi on this mirror.",
   code_expired: "That code has expired. Please show me a new one.",
   offline_setup: "I am offline. No Wi-Fi.",
 };
