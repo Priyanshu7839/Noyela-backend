@@ -8,6 +8,7 @@ import { ConversationManager } from "../services/conversationManager.js";
 import { farewell, isGoodbye, isQuestion } from "../services/closing.js";
 import { hasSpeechContent } from "../services/endConfirmationGate.js";
 import { NormalConversationPrompt } from "../prompts/normalConversationPrompt.js";
+import { CHARACTER_VERSION, stockPhrasesIn } from "../prompts/noyelaCharacter.js";
 import { endConversationTool, isBenignRealtimeError, openRealtimeSession } from "../services/realtimeSession.js";
 import { discardScan, startScanFromImage } from "../services/normalScanHandoff.js";
 import { judgeOverlap } from "../services/overlapSpeech.js";
@@ -274,7 +275,7 @@ function handleIdle(state) {
   if (state.realtimeSocket?.readyState !== WebSocket.OPEN) return;
   state.realtimeSocket.send(JSON.stringify({
     type: "conversation.item.create",
-    item: { type: "message", role: "system", content: [{ type: "input_text", text: "The user has said nothing for two minutes. In one short, friendly sentence, in the language of the conversation, ask if they are still there and say you will close soon if not. Do not call any tool." }] },
+    item: { type: "message", role: "system", content: [{ type: "input_text", text: "The user has said nothing for two minutes. In one short, easy sentence, in the language of the conversation and in your own manner, ask if they are still there and say you will leave them to it otherwise. Do not call any tool." }] },
   }));
   requestReply(state);
 }
@@ -304,7 +305,7 @@ function failScan(state, reason) {
 
 // The model marks remarks such as "let me think" as commentary. Before a photo they are useful, and before
 // another tool a remark about the user fills the wait. Before the answer itself they would be a second answer.
-const PROCESS_TALK = /\b(?:let me|let'?s see|one (?:moment|second|sec)|just a (?:moment|second|sec)|hold on|give me|think(?:ing)?|line up|pull up|look(?:ing)? (?:for|up)|search(?:ing)?|sochti|soch rahi|dekhti hoon)\b|सोच|देखती हूँ|ढूँढ|ढूंढ|एक (?:पल|सेकंड|मिनट)/iu;
+const PROCESS_TALK = /\b(?:let me|let'?s see|one (?:moment|second|sec)|just a (?:moment|second|sec)|hold on|give me|think(?:ing)?|line up|pull up|look(?:ing)? (?:for|up)|search(?:ing)?|soch|sochti|soch rahi|sujhaa?v|dekhti hoon)\b|सोच|देखती हूँ|ढूँढ|ढूंढ|एक (?:पल|सेकंड|मिनट)/iu;
 
 const isFiller = (item) => item.type === "message" && item.phase === "commentary";
 
@@ -386,6 +387,8 @@ async function handleRealtimeEvent(event, state) {
   if (event.type === "response.output_audio_transcript.done") {
     if (state.scanId) await transcriptStore.replace(state.scanId, event.item_id, "assistant", event.transcript);
     state.record.addMessage(event.item_id, "assistant", event.transcript);
+    const stock = stockPhrasesIn(event.transcript); // already spoken: noted for the brand's review of her language
+    if (stock.length > 0) logger.warn("Noyela used a stock phrase", { version: CHARACTER_VERSION, phrases: stock });
     send(client, { type: "transcript", role: "assistant", itemId: event.item_id, text: event.transcript, final: true });
     return;
   }
@@ -482,11 +485,11 @@ async function handleRealtimeEvent(event, state) {
 
   if (event.type === "response.function_call_arguments.done" && event.name === "end_conversation") {
     if (state.closing) return;
-    if (!isQuestion(state.lastWords)) { // she understood a goodbye, for example in another language
+    if (state.lastWords && !isQuestion(state.lastWords)) { // she understood a goodbye, for example in another language
       startClosing(state);
       if (state.audibleResponseIds.has(event.response_id)) state.farewellId = event.response_id; // she already said goodbye
     } else {
-      state.pendingToolOutput = { callId: event.call_id, output: { status: "not_ended", message: "The user asked something. Answer it, and do not ask whether to end." } };
+      state.pendingToolOutput = { callId: event.call_id, output: { status: "not_ended", message: state.lastWords ? "The user asked something. Answer it, and do not ask whether to end." : "The user has not said anything yet. Greet them and ask what you can help with." } };
     }
     return;
   }

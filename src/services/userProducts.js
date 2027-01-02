@@ -109,11 +109,13 @@ export function productWords({ name = null, inUse, planned = [] }) {
 }
 
 // Said to the model right before its greeting, because it ignores this inside the long prompt.
+const partOfDay = () => { const hour = Number(new Date().toLocaleString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", hour12: false })); return hour < 5 ? "the middle of the night" : hour < 12 ? "morning" : hour < 17 ? "afternoon" : hour < 21 ? "evening" : "late evening"; };
+
 export function openingNote({ name = null, inUse, planned = [] }, userId) {
-  const hello = name ? ` Say hello to them by name: ${name}.` : "";
-  if (inUse.length === 0 && planned.length === 0) return name ? `Greet the user in one or two short sentences and ask what you can help with.${hello}` : null;
+  const hello = `${name ? ` Say hello to them by name: ${name}.` : ""} It is ${partOfDay()} where they are. Be yourself: no exclamation mark, no list of what you can do, and not the usual "How can I help".`;
+  if (inUse.length === 0 && planned.length === 0) return `The user has just called you for the first time and has not said anything yet. In one or two short, easy sentences greet them, say just "I'm Noyela" without explaining what you are, and leave the floor to them.${hello}`;
   const due = [...planned, ...inUse].find((p) => !p.asked_at || Date.now() - new Date(p.asked_at) > ASK_AGAIN_DAYS * 86_400_000);
-  if (!due) return `Greet the user as someone you know, in one or two short, fresh sentences. Do not ask about a product this time.${hello}`;
+  if (!due) return `Greet the user as someone you know, in one short, fresh sentence. Do not ask about a product this time.${hello}`;
   getPool().query("UPDATE user_products SET asked_at = NOW() WHERE user_id = $1 AND key = $2", [userId, due.key])
     .catch((error) => logger.warn("Could not note the greeting", { error: error.message }));
   if (due.status === "planned") return `Greet the user as someone you have met before, in one or two short sentences, and ask if they have started ${due.name} yet. Use a short spoken name for it, just brand and type.${hello}`;

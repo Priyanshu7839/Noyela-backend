@@ -404,6 +404,10 @@ test("thank you closes at once, without a question back", async () => {
 test("she may end in other languages, with one goodbye, but not over a question", async () => {
   const { token } = await signUp();
   const chat = await talk(token);
+  await chat.begin("Bye, friend."); await chat.call("end_conversation"); await chat.done(); // before anyone has spoken
+  assert.equal(await ended(chat), false);
+  assert.ok(JSON.stringify(chat.sent).includes("has not said anything yet"));
+  await chat.begin("Hi!"); await chat.done();
   await chat.say("What about oil?"); await chat.begin("Bye"); await chat.call("end_conversation"); await chat.done();
   assert.ok(chat.sent.some((event) => JSON.stringify(event).includes("not_ended")));
   await chat.begin("Coconut oil works."); await chat.done();

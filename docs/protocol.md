@@ -159,4 +159,4 @@ The backend must be running with `npm start`; `OPENAI_API_KEY` must be configure
 
 - A clear goodbye ("bye", "that would be it", "bas itna", "बाय") gets one short farewell and the backend closes with reason `user_done`, with or without a photo, 10 s later at the latest. A plain "thank you" counts too. She never asks for confirmation. After `IDLE_MS` without real words from the user, Noyela asks if they are still there and closes 25 seconds later.
 - After a photo the report is prepared when the conversation closes. As a safety net the Pi closes the socket itself after `NOYELA_FACE_IDLE_S`.
-- After `status: ending` or `status: report_pending` the socket closes. The Pi first plays the audio it has already received.
+- After `status: ending` or `status: report_pending` the socket closes. The client must hang up itself at that message: the network of a hosted backend may not pass on that the server closed the socket. The Pi first plays the audio it has already received.
