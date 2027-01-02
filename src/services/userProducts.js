@@ -111,15 +111,23 @@ export function productWords({ name = null, inUse, planned = [] }) {
 // Said to the model right before its greeting, because it ignores this inside the long prompt.
 const partOfDay = () => { const hour = Number(new Date().toLocaleString("en-GB", { timeZone: "Asia/Kolkata", hour: "2-digit", hour12: false })); return hour < 5 ? "the middle of the night" : hour < 12 ? "morning" : hour < 17 ? "afternoon" : hour < 21 ? "evening" : "late evening"; };
 
+// A different way in each time, so that regular users do not hear the same welcome.
+const WELCOMES = [
+  "Say that it is good to see them, and wish them something pleasant for this part of the day.",
+  "Welcome them in, and ask how their day is treating them.",
+  "Let them hear that you are pleased they came by, and ask how they are.",
+  "Greet them like a good friend opening the door, and ask what kind of day it has been so far.",
+];
+
 export function openingNote({ name = null, inUse, planned = [] }, userId) {
-  const hello = `${name ? ` Say hello to them by name: ${name}.` : ""} It is ${partOfDay()} where they are. Be yourself: no exclamation mark, no list of what you can do, and not the usual "How can I help".`;
-  if (inUse.length === 0 && planned.length === 0) return `The user has just called you for the first time and has not said anything yet. In one or two short, easy sentences greet them, say just "I'm Noyela" without explaining what you are, and leave the floor to them.${hello}`;
+  const manner = `${name ? ` Greet them by name: ${name}.` : ""} It is ${partOfDay()} where they are. This welcome is the warmest moment of the conversation: sound genuinely glad, with a smile in your voice, relaxed and kind. Warmth comes first and wit can wait. Never mention that you have met or talked before, an earlier conversation, or what you remember. Do not say "tell me what's on your mind", "we'll start there" or "how can I help", and do not list what you can do.`;
+  if (inUse.length === 0 && planned.length === 0) return `The user has just called you for the first time and has not said anything yet. In two short sentences welcome them warmly, say "I'm Noyela" and that it is lovely to meet them, and ask how they are today.${manner}`;
   const due = [...planned, ...inUse].find((p) => !p.asked_at || Date.now() - new Date(p.asked_at) > ASK_AGAIN_DAYS * 86_400_000);
-  if (!due) return `Greet the user as someone you know, in one short, fresh sentence. Do not ask about a product this time.${hello}`;
+  if (!due) return `The user has just come to the mirror and has not said anything yet. Welcome them in two short, fresh sentences. ${WELCOMES[Math.floor(Math.random() * WELCOMES.length)]} Do not ask about a product this time.${manner}`;
   getPool().query("UPDATE user_products SET asked_at = NOW() WHERE user_id = $1 AND key = $2", [userId, due.key])
     .catch((error) => logger.warn("Could not note the greeting", { error: error.message }));
-  if (due.status === "planned") return `Greet the user as someone you have met before, in one or two short sentences, and ask if they have started ${due.name} yet. Use a short spoken name for it, just brand and type.${hello}`;
-  return `Greet the user as someone you have met before, in one or two short sentences, and ask how ${due.name} is working for them. Use a short spoken name for it, just brand and type.${hello}`;
+  const ask = due.status === "planned" ? `ask, out of friendly interest, if they have started ${due.name} yet` : `ask, out of friendly interest, how ${due.name} is treating them`;
+  return `The user has just come to the mirror and has not said anything yet. First welcome them in one warm sentence and let them hear it is good to see them. Then, in a second short sentence, ${ask}. Use a short spoken name for it, just brand and type.${manner}`;
 }
 
 // Records the answer once. A repeated or later answer returns the first one.
